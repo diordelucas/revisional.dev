@@ -1,0 +1,740 @@
+openapi: 3.0.3
+info:
+  title: Revisional Bancário — API REST
+  description: |
+    API do **Sistema Revisional Bancário** (SaaS B2B para auditoria de contratos de
+    financiamento de veículos PF). Extrai dados de contratos (OCR + IA), apura juros
+    ocultos por métodos numéricos, compara com a taxa média do Banco Central (SGS 25471),
+    audita e gera laudos periciais em PDF.
+
+    **Autenticação:** JWT stateless (`Authorization: Bearer <token>`), emitido em
+    `POST /api/auth/login`. Sessão única por usuário e multi-tenancy por escritório.
+
+    > Especificação mantida manualmente. Para geração automática a partir dos
+    > controllers, avaliar o `springdoc-openapi` (ver docs/api.md).
+  version: 0.0.1
+  contact:
+    name: MPG Sistemas
+    url: https://revisional.mpgsistemas.com.br
+  license:
+    name: Proprietária
+servers:
+  - url: https://revisional.mpgsistemas.com.br/api
+    description: Produção
+  - url: http://localhost:8080/api
+    description: Desenvolvimento
+tags:
+  - name: Autenticação
+    description: Login, registro de escritório, refresh, logout e validação de token.
+  - name: Casos
+    description: CRUD de casos revisionais, upload/extração, análise, auditoria e laudos.
+  - name: Configurações
+    description: Parâmetros de OCR/IA por escritório (somente ADMIN).
+  - name: Normas
+    description: Matriz normativa (leis, súmulas, resoluções).
+  - name: Escritórios
+    description: Administração de tenants pela plataforma (somente SUPER_ADMIN).
+  - name: Usuários
+    description: Gestão de membros do escritório e troca de senha.
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ---------------------------------------------------------------- Auth
+  /auth/login:
+    post:
+      tags: [Autenticação]
+      summary: Autentica e emite o token JWT
+      description: Login por e-mail, CPF ou OAB. `force=true` derruba sessão ativa em outro dispositivo.
+      security: []
+      parameters:
+        - name: force
+          in: query
+          schema: { type: boolean, default: false }
+          description: Sobrepõe uma sessão já ativa (evita o 409).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AuthenticationDTO' }
+      responses:
+        '200':
+          description: Autenticado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResponseDTO' }
+        '401': { description: Credenciais inválidas }
+        '403': { description: Conta bloqueada ou escritório desativado }
+        '409': { description: Sessão já ativa em outro dispositivo }
+  /auth/register:
+    post:
+      tags: [Autenticação]
+      summary: Registro público de escritório (cria tenant + 1º admin)
+      description: Só cria escritório novo. Membros extras entram por convite do admin.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterDTO' }
+      responses:
+        '200': { description: Escritório e admin criados }
+        '400': { description: Dados inválidos ou já cadastrados }
+        '409': { description: Escritório/CNPJ já existente }
+  /auth/refresh:
+    post:
+      tags: [Autenticação]
+      summary: Renova o token da sessão corrente (sliding session)
+      responses:
+        '200':
+          description: Novo token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResponseDTO' }
+        '401': { description: Nenhum usuário autenticado }
+  /auth/logout:
+    post:
+      tags: [Autenticação]
+      summary: Encerra a sessão (limpa o token ativo)
+      responses:
+        '200': { description: Desconectado }
+        '401': { description: Nenhum usuário autenticado }
+  /auth/validate:
+    get:
+      tags: [Autenticação]
+      summary: Valida o token e devolve dados básicos do usuário
+      responses:
+        '200':
+          description: Dados do usuário autenticado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  nomeCompleto: { type: string }
+                  role: { $ref: '#/components/schemas/UsuarioRole' }
+                  id_usuario: { type: integer, format: int64 }
+
+  # ---------------------------------------------------------------- Casos
+  /casos:
+    get:
+      tags: [Casos]
+      summary: Lista paginada de casos do usuário no tenant
+      parameters:
+        - { name: page, in: query, schema: { type: integer, default: 0 } }
+        - { name: size, in: query, schema: { type: integer, default: 10 } }
+        - { name: sort, in: query, schema: { type: string, default: atualizadoEm } }
+        - { name: dir, in: query, schema: { type: string, enum: [asc, desc], default: desc } }
+        - { name: q, in: query, schema: { type: string }, description: Busca textual }
+        - name: comResultado
+          in: query
+          schema: { type: boolean }
+          description: 'null=todos, true=laudo pronto, false=em análise'
+      responses:
+        '200':
+          description: Página de casos
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PaginaCasoResumo' }
+    post:
+      tags: [Casos]
+      summary: Cria um caso
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CasoRequestDTO' }
+      responses:
+        '200':
+          description: Caso criado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CasoResumoDTO' }
+  /casos/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+    get:
+      tags: [Casos]
+      summary: Detalhe do caso (contrato, resultado, auditoria)
+      responses:
+        '200':
+          description: Detalhe
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CasoDetalheDTO' }
+        '404': { description: Caso não encontrado }
+    put:
+      tags: [Casos]
+      summary: Atualiza o caso (preserva trilha de extração)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CasoRequestDTO' }
+      responses:
+        '200':
+          description: Atualizado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CasoResumoDTO' }
+    delete:
+      tags: [Casos]
+      summary: Exclui o caso
+      responses:
+        '204': { description: Excluído }
+  /casos/{id}/analisar:
+    post:
+      tags: [Casos]
+      summary: Roda a análise financeira + auditoria do caso
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AnaliseRequestDTO' }
+      responses:
+        '200':
+          description: Caso analisado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CasoDetalheDTO' }
+  /casos/{id}/upload:
+    post:
+      tags: [Casos]
+      summary: Anexa documento e dispara extração assíncrona (OCR + IA + regex)
+      description: Retorna 202 imediatamente; a extração roda em background (acompanhe por `/upload/progresso`).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+        - { name: forcarOcr, in: query, schema: { type: boolean, default: false } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                documento:
+                  type: string
+                  format: binary
+              required: [documento]
+      responses:
+        '202':
+          description: Arquivo salvo; extração em andamento
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CasoDetalheDTO' }
+  /casos/{id}/upload/progresso:
+    get:
+      tags: [Casos]
+      summary: Progresso da extração em andamento (polling)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: Etapa, mensagem e percentual
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProgressoExtracao' }
+  /casos/{id}/extracao/aplicar:
+    post:
+      tags: [Casos]
+      summary: Aplica os candidatos de extração escolhidos pelo operador
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items: { $ref: '#/components/schemas/EscolhaExtracao' }
+      responses:
+        '200':
+          description: Campos aplicados
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CasoDetalheDTO' }
+  /casos/{id}/auditoria:
+    get:
+      tags: [Casos]
+      summary: Pacote de auditoria pericial (score, matriz, fingerprint)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: Pacote de auditoria
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuditPackage' }
+  /casos/{id}/auditoria/download:
+    get:
+      tags: [Casos]
+      summary: Download do auditoria.json (standalone)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: JSON da auditoria
+          content:
+            application/json: {}
+  /casos/referencia-bcb:
+    get:
+      tags: [Casos]
+      summary: Taxa média do BCB (SGS 25471) para a referência de mercado
+      responses:
+        '200':
+          description: Referência de mercado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReferenciaMercado' }
+  /casos/estatisticas:
+    get:
+      tags: [Casos]
+      summary: Números do dashboard (total, laudo pronto, em análise, indícios)
+      responses:
+        '200':
+          description: Estatísticas
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EstatisticasCasosDTO' }
+  /casos/{id}/relatorio/{tipo}:
+    get:
+      tags: [Casos]
+      summary: Gera um dos 4 laudos PDF (inline)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+        - name: tipo
+          in: path
+          required: true
+          schema: { type: string, enum: [parecer, gerencial, notificacao, elementos] }
+      responses:
+        '200':
+          description: PDF do laudo
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+  /casos/{id}/pacote:
+    get:
+      tags: [Casos]
+      summary: Pacote ZIP (4 laudos PDF + auditoria.json)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: ZIP do caso
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+  /casos/{id}/documentos:
+    get:
+      tags: [Casos]
+      summary: Lista os documentos anexados ao caso
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: Documentos
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/UploadDocumentoDTO' }
+  /casos/{id}/documentos/{docId}/arquivo:
+    get:
+      tags: [Casos]
+      summary: Conteúdo do documento (inline, PDF/imagem)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+        - { name: docId, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: Binário do documento
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+
+  # ---------------------------------------------------------------- Configurações
+  /configuracoes:
+    get:
+      tags: [Configurações]
+      summary: Lê os parâmetros de OCR/IA do escritório (ADMIN)
+      responses:
+        '200':
+          description: Configuração
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConfiguracaoResponseDTO' }
+        '403': { description: Requer ROLE_ADMIN }
+    put:
+      tags: [Configurações]
+      summary: Atualiza OCR/IA (chave da IA gravada cifrada; nunca retornada)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConfiguracaoRequestDTO' }
+      responses:
+        '200':
+          description: Configuração atualizada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConfiguracaoResponseDTO' }
+
+  # ---------------------------------------------------------------- Normas
+  /normas:
+    get:
+      tags: [Normas]
+      summary: Lista a matriz normativa (leis/súmulas/resoluções)
+      responses:
+        '200':
+          description: Fontes normativas
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/FonteNormativa' }
+
+  # ---------------------------------------------------------------- Escritórios (Tenants)
+  /tenants:
+    get:
+      tags: [Escritórios]
+      summary: Lista todos os escritórios (SUPER_ADMIN)
+      responses:
+        '200':
+          description: Escritórios
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Tenant' }
+        '403': { description: Requer ROLE_SUPER_ADMIN }
+    post:
+      tags: [Escritórios]
+      summary: Cria escritório + admin inicial (senha temporária)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NovoEscritorioDTO' }
+      responses:
+        '201':
+          description: Escritório criado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '400': { description: Dados inválidos }
+        '409': { description: Escritório/CNPJ já existente }
+  /tenants/{id}:
+    put:
+      tags: [Escritórios]
+      summary: Altera nome/CNPJ do escritório
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EditarEscritorioDTO' }
+      responses:
+        '200':
+          description: Atualizado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '404': { description: Não encontrado }
+        '409': { description: Nome/CNPJ em conflito }
+  /tenants/{id}/usuarios:
+    get:
+      tags: [Escritórios]
+      summary: Lista os usuários de um escritório
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: Usuários do escritório
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/UsuarioResponseDTO' }
+        '404': { description: Escritório não encontrado }
+  /tenants/{id}/ativo:
+    patch:
+      tags: [Escritórios]
+      summary: Ativa/desativa o escritório (bloqueia os membros)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+        - { name: ativo, in: query, required: true, schema: { type: boolean } }
+      responses:
+        '200':
+          description: Estado alterado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '400': { description: Não pode desativar o escritório da plataforma }
+        '404': { description: Não encontrado }
+
+  # ---------------------------------------------------------------- Usuários
+  /usuarios:
+    get:
+      tags: [Usuários]
+      summary: Lista os membros do escritório (ADMIN)
+      responses:
+        '200':
+          description: Membros
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/UsuarioResponseDTO' }
+    post:
+      tags: [Usuários]
+      summary: Convida (cria) um membro com senha temporária (ADMIN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConviteUsuarioDTO' }
+      responses:
+        '201':
+          description: Membro criado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UsuarioResponseDTO' }
+        '400': { description: Dados inválidos ou já cadastrados }
+        '403': { description: Papel não permitido }
+  /usuarios/{id}/ativo:
+    patch:
+      tags: [Usuários]
+      summary: Ativa/desativa um membro do próprio escritório (ADMIN)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+        - { name: ativo, in: query, required: true, schema: { type: boolean } }
+      responses:
+        '200':
+          description: Estado alterado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UsuarioResponseDTO' }
+        '400': { description: Não pode desativar a própria conta }
+        '403': { description: Usuário da plataforma não pode ser alterado }
+        '404': { description: Não encontrado }
+  /usuarios/senha:
+    put:
+      tags: [Usuários]
+      summary: Troca a própria senha (qualquer papel)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AlterarSenhaDTO' }
+      responses:
+        '200': { description: Senha alterada }
+        '400': { description: Nova senha inválida }
+        '401': { description: Senha atual incorreta }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    UsuarioRole:
+      type: string
+      enum: [ROLE_SUPER_ADMIN, ROLE_ADMIN, ROLE_AUDITOR, ROLE_VISUALIZADOR]
+    AuthenticationDTO:
+      type: object
+      properties:
+        login: { type: string, description: E-mail, CPF ou OAB }
+        senha: { type: string, format: password }
+      required: [login, senha]
+    LoginResponseDTO:
+      type: object
+      properties:
+        token: { type: string, description: JWT (HMAC256, validade 2h) }
+        forcarTrocaSenha: { type: boolean, description: Se true, o front obriga a troca de senha }
+    RegisterDTO:
+      type: object
+      properties:
+        nomeCompleto: { type: string }
+        email: { type: string, format: email }
+        cpf: { type: string }
+        oab: { type: string }
+        senha: { type: string, format: password }
+        nomeEscritorio: { type: string }
+        cnpjEscritorio: { type: string }
+      required: [nomeCompleto, senha, nomeEscritorio]
+    AlterarSenhaDTO:
+      type: object
+      properties:
+        senhaAtual: { type: string, format: password }
+        novaSenha: { type: string, format: password, minLength: 6 }
+      required: [senhaAtual, novaSenha]
+    ConviteUsuarioDTO:
+      type: object
+      properties:
+        nomeCompleto: { type: string }
+        email: { type: string, format: email }
+        cpf: { type: string }
+        oab: { type: string }
+        senhaTemporaria: { type: string, format: password }
+        role: { $ref: '#/components/schemas/UsuarioRole' }
+      required: [nomeCompleto, oab, senhaTemporaria]
+    UsuarioResponseDTO:
+      type: object
+      description: Dados de membro (sem senha).
+      properties:
+        id: { type: integer, format: int64 }
+        nomeCompleto: { type: string }
+        email: { type: string }
+        cpf: { type: string }
+        oab: { type: string }
+        role: { $ref: '#/components/schemas/UsuarioRole' }
+        ativo: { type: boolean }
+        forcarTrocaSenha: { type: boolean }
+    NovoEscritorioDTO:
+      type: object
+      properties:
+        nome: { type: string }
+        cnpj: { type: string }
+        adminNome: { type: string }
+        adminEmail: { type: string, format: email }
+        adminCpf: { type: string }
+        adminOab: { type: string }
+        senhaTemporaria: { type: string, format: password }
+      required: [nome, adminNome, adminOab, senhaTemporaria]
+    EditarEscritorioDTO:
+      type: object
+      properties:
+        nome: { type: string }
+        cnpj: { type: string }
+      required: [nome]
+    Tenant:
+      type: object
+      description: Escritório/empresa (unidade de isolamento multi-tenant).
+      properties:
+        id: { type: integer, format: int64 }
+        nome: { type: string }
+        cnpj: { type: string }
+        ativo: { type: boolean }
+        dataCriacao: { type: string, format: date-time }
+    ConfiguracaoRequestDTO:
+      type: object
+      description: Patch de parâmetros de OCR/IA por escritório.
+      properties:
+        openRouterApiKey: { type: string, description: Chave da IA (gravada cifrada; nunca retornada) }
+        limparApiKey: { type: boolean }
+      additionalProperties: true
+    ConfiguracaoResponseDTO:
+      type: object
+      description: Parâmetros de OCR/IA (a chave da IA vem mascarada).
+      properties:
+        apiKeyDefinida: { type: boolean, description: Se há chave da IA configurada }
+      additionalProperties: true
+    FonteNormativa:
+      type: object
+      properties:
+        codigo: { type: string }
+        titulo: { type: string }
+        descricao: { type: string }
+        referencia: { type: string }
+    CasoRequestDTO:
+      type: object
+      description: Dados de criação/edição do caso, incluindo o contrato (DadosContrato).
+      additionalProperties: true
+    CasoResumoDTO:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        clienteNome: { type: string }
+        instituicao: { type: string }
+        classificacaoRisco: { type: string }
+        atualizadoEm: { type: string, format: date-time }
+      additionalProperties: true
+    CasoDetalheDTO:
+      type: object
+      description: Caso completo (contrato, resultado do cálculo, auditoria e candidatos de extração).
+      additionalProperties: true
+    PaginaCasoResumo:
+      type: object
+      properties:
+        conteudo:
+          type: array
+          items: { $ref: '#/components/schemas/CasoResumoDTO' }
+        totalElementos: { type: integer, format: int64 }
+        totalPaginas: { type: integer }
+        pagina: { type: integer }
+        tamanho: { type: integer }
+      additionalProperties: true
+    AnaliseRequestDTO:
+      type: object
+      description: Referência de mercado opcional para sobrepor a taxa usada na análise.
+      additionalProperties: true
+    ReferenciaMercado:
+      type: object
+      properties:
+        fonte: { type: string }
+        dataReferencia: { type: string }
+        taxaMensalPct: { type: number, format: double }
+        taxaAnualPct: { type: number, format: double }
+        taxaMensalInstituicaoPct: { type: number, format: double }
+    EscolhaExtracao:
+      type: object
+      properties:
+        campo: { type: string, example: clienteNome }
+        origem: { type: string, enum: [ia, documento, regex], example: ia }
+      required: [campo, origem]
+    ProgressoExtracao:
+      type: object
+      properties:
+        etapa: { type: string }
+        mensagem: { type: string }
+        percentual: { type: integer }
+        concluido: { type: boolean }
+    EstatisticasCasosDTO:
+      type: object
+      properties:
+        total: { type: integer, format: int64 }
+        laudoPronto: { type: integer, format: int64 }
+        emAnalise: { type: integer, format: int64 }
+        comIndicios: { type: integer, format: int64 }
+    UploadDocumentoDTO:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        nomeOriginal: { type: string }
+        contentType: { type: string }
+        hashSha256: { type: string }
+        tamanhoBytes: { type: integer, format: int64 }
+        criadoEm: { type: string, format: date-time }
+    AuditItem:
+      type: object
+      properties:
+        codigo: { type: string, example: FIN-001 }
+        item: { type: string }
+        status: { type: string, enum: [OK, PENDENTE, ATENÇÃO] }
+        detalhe: { type: string }
+        severidade: { type: string, enum: [ok, info, baixo, medio, alto] }
+    AuditPackage:
+      type: object
+      properties:
+        auditId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        softwareVersion: { type: string }
+        documentHash: { type: string }
+        extractedTextHash: { type: string }
+        score: { type: integer, minimum: 0, maximum: 100 }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AuditItem' }
+        sources:
+          type: array
+          items: { $ref: '#/components/schemas/FonteNormativa' }
+        calculationFingerprint: { type: string, description: SHA-256 determinístico do cálculo }
+        inputSnapshotHash: { type: string }
+        warnings:
+          type: array
+          items: { type: string }

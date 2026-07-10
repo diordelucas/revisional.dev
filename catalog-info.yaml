@@ -1,0 +1,106 @@
+# Catálogo do Backstage — entidades deste repositório.
+# Registre este arquivo no portal: Create... > Register Existing Component >
+# URL do catalog-info.yaml (ou aponte app-config.yaml > catalog.locations para ele).
+#
+# Um documento YAML por entidade, separados por "---".
+---
+apiVersion: backstage.io/v1alpha1
+kind: Domain
+metadata:
+  name: auditoria-bancaria
+  title: Auditoria Bancária
+  description: Domínio de produtos de auditoria/revisional de contratos bancários da MPG Sistemas.
+spec:
+  owner: group:mpg-sistemas
+---
+apiVersion: backstage.io/v1alpha1
+kind: System
+metadata:
+  name: revisional
+  title: Sistema Revisional Bancário
+  description: >-
+    SaaS B2B para advogados: audita contratos de financiamento de veículos (PF),
+    apura juros ocultos por métodos numéricos, compara com o BCB (SGS 25471) e
+    gera laudos periciais em PDF.
+  annotations:
+    # Wiki (TechDocs) do projeto: mkdocs.yml + pasta docs/ na raiz do repo.
+    backstage.io/techdocs-ref: dir:.
+    # TODO: quando houver remoto GitHub, descomente com o slug real (owner/repo):
+    # github.com/project-slug: mpgsistemas/revisional
+  tags:
+    - saas
+    - juridico
+    - financeiro
+spec:
+  owner: group:mpg-sistemas
+  domain: auditoria-bancaria
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: revisional-backend
+  title: Revisional Backend (API)
+  description: >-
+    API Spring Boot 4 (WAR/Tomcat): motor financeiro pericial, extração OCR+IA,
+    integração BCB, auditoria determinística, geração de laudos PDF, multi-tenancy
+    e autenticação JWT.
+  tags:
+    - java
+    - spring-boot
+    - jwt
+    - postgresql
+    - ocr
+spec:
+  type: service
+  lifecycle: production
+  owner: group:mpg-sistemas
+  system: revisional
+  providesApis:
+    - revisional-api
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: revisional-frontend
+  title: Revisional Frontend (SPA)
+  description: >-
+    SPA React 19 + Material UI v7: casos, conferência de extração, análise,
+    painel de auditoria, laudos (Blob/iframe) e administração de escritórios.
+  tags:
+    - react
+    - mui
+    - spa
+spec:
+  type: website
+  lifecycle: production
+  owner: group:mpg-sistemas
+  system: revisional
+  consumesApis:
+    - revisional-api
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata:
+  name: revisional-api
+  title: Revisional REST API
+  description: API REST do backend (auth, casos, configurações, normas, escritórios, usuários).
+  tags:
+    - rest
+    - openapi
+spec:
+  type: openapi
+  lifecycle: production
+  owner: group:mpg-sistemas
+  system: revisional
+  definition:
+    $text: ./revisonalweb_back-end/openapi.yaml
+---
+apiVersion: backstage.io/v1alpha1
+kind: Group
+metadata:
+  name: mpg-sistemas
+  title: MPG Sistemas
+  description: Time responsável pelos produtos revisional.dev.
+spec:
+  type: team
+  children: []

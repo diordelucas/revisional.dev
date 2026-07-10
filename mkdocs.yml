@@ -1,0 +1,21 @@
+site_name: Revisional Bancário
+site_description: Documentação técnica do Sistema Revisional Bancário (MPG Sistemas).
+
+# TechDocs do Backstage renderiza este MkDocs. O plugin techdocs-core é fornecido
+# pelo gerador do Backstage (não precisa instalar localmente para o portal).
+nav:
+  - Início: index.md
+  - Arquitetura: arquitetura.md
+  - Motor financeiro: motor-financeiro.md
+  - Multi-tenancy e segurança: multi-tenancy-seguranca.md
+  - API REST: api.md
+  - Operação (build/run/deploy): operacao.md
+
+plugins:
+  - techdocs-core
+
+markdown_extensions:
+  - admonition
+  - toc:
+      permalink: true
+  - pymdownx.superfences
